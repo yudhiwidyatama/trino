@@ -1,4 +1,4 @@
-FROM harbor.telkom.co.id/dockerhub-proxy/trinodb/trino:454 AS builder
+FROM image-registry.openshift-image-registry.svc:5000/epd-financeapps/trino:base AS builder
 USER 0
 WORKDIR /workspace
 ENV MAVEN_OPTS="-Xmx4g"
@@ -7,9 +7,10 @@ COPY . /workspace
 
 RUN set -xeuo pipefail && \
     microdnf install -y gzip && \
-    # Reuse prebuilt Web UI static assets from trino:454 to avoid Node/npm downloads in build pod
+    # Reuse prebuilt Web UI static assets from base image to avoid Node/npm downloads in build pod
     mkdir -p core/trino-web-ui/target/classes && \
-    (cd core/trino-web-ui/target/classes && "${JAVA_HOME}/bin/jar" xf /usr/lib/trino/lib/trino-web-ui-454.jar webapp webapp-preview oauth2) && \
+    WEBUI_JAR=$(ls /usr/lib/trino/lib/trino-web-ui-*.jar | head -n 1) && \
+    (cd core/trino-web-ui/target/classes && "${JAVA_HOME}/bin/jar" xf "${WEBUI_JAR}" webapp webapp-preview oauth2) && \
     python3 -c "p='core/trino-web-ui/pom.xml'; s=open(p).read(); open(p,'w').write(s[:s.index('<plugins>')]+s[s.index('</plugins>')+10:])" && \
     # Use the slimmed OpenShift provisio descriptor with only the needed connectors/plugins
     cp core/trino-server/src/main/provisio/trino-openshift.xml core/trino-server/src/main/provisio/trino.xml && \
@@ -42,7 +43,7 @@ RUN set -xeuo pipefail && \
     cp client/trino-cli/target/trino-cli-455-SNAPSHOT-executable.jar /staging/trino && \
     chmod +x /staging/trino /staging/trino-server-455-SNAPSHOT/bin/*
 
-FROM harbor.telkom.co.id/dockerhub-proxy/trinodb/trino:454
+FROM image-registry.openshift-image-registry.svc:5000/epd-financeapps/trino:base
 USER 0
 RUN rm -rf /usr/lib/trino/* /usr/bin/trino
 COPY --chown=trino:trino --from=builder /staging/trino /usr/bin/trino
