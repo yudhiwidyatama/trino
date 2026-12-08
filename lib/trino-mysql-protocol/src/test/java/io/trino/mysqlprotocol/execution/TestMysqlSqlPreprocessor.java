@@ -75,4 +75,14 @@ class TestMysqlSqlPreprocessor
         assertThat(MysqlSqlPreprocessor.preprocess("SELECT * FROM `my_table` LIMIT 100 OFFSET 200"))
                 .isEqualTo("SELECT * FROM \"my_table\" OFFSET 200 LIMIT 100");
     }
+
+    @Test
+    void testBackquotedCatalogSchemaQualifierSplitForTrino()
+    {
+        assertThat(MysqlSqlPreprocessor.preprocess("SELECT * FROM `iceberg.sales`.`orders` LIMIT 10"))
+                .isEqualTo("SELECT * FROM \"iceberg\".\"sales\".\"orders\" LIMIT 10");
+
+        assertThat(MysqlSqlPreprocessor.preprocess("SELECT `a.b` FROM `orders`"))
+                .isEqualTo("SELECT \"a.b\" FROM \"orders\"");
+    }
 }

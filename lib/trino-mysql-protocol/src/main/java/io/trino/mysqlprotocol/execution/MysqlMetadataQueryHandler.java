@@ -14,8 +14,10 @@
 package io.trino.mysqlprotocol.execution;
 
 import com.google.inject.Inject;
+import io.airlift.log.Logger;
 import io.trino.client.ClientSession;
 import io.trino.mysqlprotocol.MysqlProtocolConfig;
+import io.trino.mysqlprotocol.MysqlProtocolConfig.DatabaseMappingMode;
 import io.trino.mysqlprotocol.execution.MysqlSystemVariableHandler.InterceptedResult;
 import io.trino.mysqlprotocol.execution.TrinoStatementExecutor.InternalQueryResult;
 import io.trino.mysqlprotocol.session.MysqlSession;
@@ -25,6 +27,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -44,6 +47,7 @@ import static java.util.Objects.requireNonNull;
  */
 public class MysqlMetadataQueryHandler
 {
+    private static final Logger log = Logger.get(MysqlMetadataQueryHandler.class);
     private static final Pattern LEADING_BLOCK_COMMENT = Pattern.compile("^\\s*(/\\*.*?\\*/\\s*)+", Pattern.DOTALL);
 
     private static final Pattern SHOW_DATABASES = Pattern.compile(
@@ -132,6 +136,7 @@ public class MysqlMetadataQueryHandler
             boolean isShowDatabases = sql.toUpperCase(Locale.ROOT).startsWith("SHOW DATABASES");
             if (isShowDatabases || (showDbMatcher.group(1) == null && session.clientSession().getCatalog().isEmpty())) {
                 return Optional.of(handleShowDatabases(
+                        isShowDatabases,
                         Optional.ofNullable(showDbMatcher.group(1)),
                         Optional.ofNullable(showDbMatcher.group(2)),
                         isShowDatabases ? "Database" : "Schema",
@@ -174,13 +179,19 @@ public class MysqlMetadataQueryHandler
     }
 
     private InterceptedResult handleShowDatabases(
+            boolean isShowDatabases,
             Optional<String> fromCatalog,
             Optional<String> likePattern,
             String columnHeader,
             MysqlSession session)
     {
+        if (isShowDatabases && fromCatalog.isEmpty() && useCatalogSchemaMapping()) {
+            return handleShowFlattenedCatalogSchemas(likePattern, columnHeader, session);
+        }
+
         Optional<String> catalog = fromCatalog.map(MysqlMetadataQueryHandler::unquoteIdentifier)
-                .or(() -> session.clientSession().getCatalog());
+                .or(() -> session.clientSession().getCatalog())
+                .or(() -> Optional.ofNullable(config.getDefaultCatalog()).filter(s -> !s.isEmpty()));
 
         String likeClause = likePattern.map(p -> " LIKE '" + p.replace("'", "''") + "'").orElse("");
         if (catalog.isPresent()) {
@@ -219,6 +230,74 @@ public class MysqlMetadataQueryHandler
             }
         }
         return InterceptedResult.resultSet(List.of(columnHeader), rows);
+    }
+
+    private boolean useCatalogSchemaMapping()
+    {
+        DatabaseMappingMode mode = config.getDatabaseMappingMode();
+        if (mode == DatabaseMappingMode.CATALOG_SCHEMA) {
+            return true;
+        }
+        if (mode == DatabaseMappingMode.SCHEMA_ONLY) {
+            return false;
+        }
+        return config.getDefaultCatalog() == null || config.getDefaultCatalog().isEmpty();
+    }
+
+    private InterceptedResult handleShowFlattenedCatalogSchemas(
+            Optional<String> likePattern,
+            String columnHeader,
+            MysqlSession session)
+    {
+        InternalQueryResult catalogRes = statementExecutor.executeInternalQuery(session, "SHOW CATALOGS");
+        List<String> catalogs = new ArrayList<>(catalogRes.rows().size());
+        for (List<Object> row : catalogRes.rows()) {
+            if (!row.isEmpty() && row.get(0) != null) {
+                String cat = String.valueOf(row.get(0)).trim();
+                if (!cat.isEmpty()) {
+                    catalogs.add(cat);
+                }
+            }
+        }
+
+        List<CompletableFuture<List<String>>> futures = new ArrayList<>(catalogs.size());
+        for (String cat : catalogs) {
+            futures.add(CompletableFuture.supplyAsync(() -> fetchQualifiedSchemasForCatalog(cat, session)));
+        }
+
+        Pattern filterRegex = likePattern.map(MysqlMetadataQueryHandler::sqlLikeToRegex).orElse(null);
+        List<List<String>> rows = new ArrayList<>();
+        for (CompletableFuture<List<String>> future : futures) {
+            for (String qualified : future.join()) {
+                if (filterRegex == null || filterRegex.matcher(qualified).matches()) {
+                    rows.add(List.of(qualified));
+                }
+            }
+        }
+        return InterceptedResult.resultSet(List.of(columnHeader), rows);
+    }
+
+    private List<String> fetchQualifiedSchemasForCatalog(String catalog, MysqlSession session)
+    {
+        try {
+            InternalQueryResult res = statementExecutor.executeInternalQuery(
+                    session,
+                    "SHOW SCHEMAS FROM " + quoteIdentifier(catalog));
+            List<String> qualified = new ArrayList<>(res.rows().size());
+            for (List<Object> row : res.rows()) {
+                if (!row.isEmpty() && row.get(0) != null) {
+                    String schema = String.valueOf(row.get(0));
+                    if (!"information_schema".equalsIgnoreCase(schema)) {
+                        qualified.add(catalog + "." + schema);
+                    }
+                }
+            }
+            return qualified;
+        }
+        catch (RuntimeException e) {
+            log.debug(e, "Skipping catalog '%s' during SHOW DATABASES enumeration", catalog);
+            return List.of();
+        }
     }
 
     private InterceptedResult handleShowTables(
@@ -383,13 +462,13 @@ public class MysqlMetadataQueryHandler
     {
         ClientSession cs = session.clientSession();
         if (fromClause.isPresent()) {
-            List<String> parts = splitQualifiedIdentifier(fromClause.get());
+            List<String> parts = splitDatabaseIdentifier(fromClause.get());
             if (parts.size() >= 2) {
                 String cat = parts.get(0);
                 String sch = parts.get(1);
                 return new ResolvedSchema(
                         Optional.of(quoteIdentifier(cat) + "." + quoteIdentifier(sch)),
-                        sch);
+                        cat + "." + sch);
             }
             String single = parts.get(0);
             if (cs.getCatalog().isPresent()) {
@@ -566,9 +645,16 @@ public class MysqlMetadataQueryHandler
         List<String> tableParts = splitQualifiedIdentifier(tableSpec);
         List<String> combined = new ArrayList<>();
         if (fromDb.isPresent() && tableParts.size() == 1) {
-            combined.addAll(splitQualifiedIdentifier(fromDb.get()));
+            combined.addAll(splitDatabaseIdentifier(fromDb.get()));
+            combined.addAll(tableParts);
         }
-        combined.addAll(tableParts);
+        else if (tableParts.size() == 2 && tableParts.get(0).indexOf('.') > 0) {
+            combined.addAll(splitDatabaseIdentifier(tableParts.get(0)));
+            combined.add(tableParts.get(1));
+        }
+        else {
+            combined.addAll(tableParts);
+        }
 
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < combined.size(); i++) {
@@ -578,6 +664,25 @@ public class MysqlMetadataQueryHandler
             sb.append(quoteIdentifier(combined.get(i)));
         }
         return sb.toString();
+    }
+
+    /**
+     * Splits a MySQL database identifier into Trino {@code [catalog, schema]} or {@code [single]}.
+     * Unlike {@link #splitQualifiedIdentifier(String)}, a single quoted identifier containing a
+     * single dot (such as {@code "iceberg.sales"} from {@code USE `iceberg.sales`}) is also split
+     * into {@code ["iceberg", "sales"]}.
+     */
+    public static List<String> splitDatabaseIdentifier(String raw)
+    {
+        List<String> parts = splitQualifiedIdentifier(raw);
+        if (parts.size() == 1) {
+            String single = parts.get(0);
+            int dotIdx = single.indexOf('.');
+            if (dotIdx > 0 && dotIdx < single.length() - 1 && single.indexOf('.', dotIdx + 1) < 0) {
+                return List.of(single.substring(0, dotIdx), single.substring(dotIdx + 1));
+            }
+        }
+        return parts;
     }
 
     public static List<String> splitQualifiedIdentifier(String raw)

@@ -68,6 +68,37 @@ class TestMysqlSystemVariableHandler
     }
 
     @Test
+    void testMysqlWorkbenchInitStatementsIntercepted()
+    {
+        MysqlSession session = createSession();
+        for (String stmt : new String[] {
+                "SET SQL_SAFE_UPDATES=1",
+                "SET SQL_SAFE_UPDATES = 0",
+                "SET SESSION SQL_SAFE_UPDATES=1",
+                "SET @@SQL_SAFE_UPDATES=1",
+                "SET SQL_NOTES=0",
+                "SET SQL_WARNINGS=0",
+                "SET SQL_BIG_SELECTS=1",
+                "SET GROUP_CONCAT_MAX_LEN=1024",
+                "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+        }) {
+            Optional<MysqlSystemVariableHandler.InterceptedResult> result = handler.tryHandle(stmt, session);
+            assertThat(result).as("Expected %s to be intercepted", stmt).isPresent();
+            assertThat(result.get().isResultSet()).isFalse();
+        }
+
+        Optional<MysqlSystemVariableHandler.InterceptedResult> eventsResult = handler.tryHandle("SHOW EVENTS FROM tpch", session);
+        assertThat(eventsResult).isPresent();
+        assertThat(eventsResult.get().isResultSet()).isTrue();
+        assertThat(eventsResult.get().rows()).isEmpty();
+
+        Optional<MysqlSystemVariableHandler.InterceptedResult> pluginsResult = handler.tryHandle("SHOW PLUGINS", session);
+        assertThat(pluginsResult).isPresent();
+        assertThat(pluginsResult.get().isResultSet()).isTrue();
+        assertThat(pluginsResult.get().rows()).isEmpty();
+    }
+
+    @Test
     void testRegularTrinoSqlPassesThrough()
     {
         MysqlSession session = createSession();

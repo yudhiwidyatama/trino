@@ -314,6 +314,106 @@ class TestMysqlProtocolWithMockTrino
         assertThat(readBody(mockTrino.takeRequest())).isEqualTo("SELECT \"nationkey\", \"name\" FROM \"nation\" OFFSET 0 LIMIT 1000");
     }
 
+    @Test
+    void testFlattenedShowDatabasesAndUseCatalogOrCatalogSchema()
+            throws Exception
+    {
+        String showCatalogsResponse = """
+                {
+                  "id": "q_cats",
+                  "infoUri": "http://localhost/ui/query.html?q_cats",
+                  "columns": [{"name": "Catalog", "type": "varchar", "typeSignature": {"rawType": "varchar", "arguments": []}}],
+                  "data": [["iceberg"], ["tpch"]],
+                  "stats": {"state": "FINISHED", "queued": false, "scheduled": true, "nodes": 1, "totalSplits": 1, "queuedSplits": 0, "runningSplits": 0, "completedSplits": 1, "cpuTimeMillis": 1, "wallTimeMillis": 1, "queuedTimeMillis": 0, "elapsedTimeMillis": 1, "processedRows": 2, "processedBytes": 20, "physicalInputBytes": 0, "peakMemoryBytes": 0, "spilledBytes": 0}
+                }
+                """;
+        String icebergSchemasResponse = """
+                {
+                  "id": "q_sch1",
+                  "infoUri": "http://localhost/ui/query.html?q_sch1",
+                  "columns": [{"name": "Schema", "type": "varchar", "typeSignature": {"rawType": "varchar", "arguments": []}}],
+                  "data": [["information_schema"], ["sales"], ["finance"]],
+                  "stats": {"state": "FINISHED", "queued": false, "scheduled": true, "nodes": 1, "totalSplits": 1, "queuedSplits": 0, "runningSplits": 0, "completedSplits": 1, "cpuTimeMillis": 1, "wallTimeMillis": 1, "queuedTimeMillis": 0, "elapsedTimeMillis": 1, "processedRows": 3, "processedBytes": 20, "physicalInputBytes": 0, "peakMemoryBytes": 0, "spilledBytes": 0}
+                }
+                """;
+        String tpchSchemasResponse = """
+                {
+                  "id": "q_sch2",
+                  "infoUri": "http://localhost/ui/query.html?q_sch2",
+                  "columns": [{"name": "Schema", "type": "varchar", "typeSignature": {"rawType": "varchar", "arguments": []}}],
+                  "data": [["information_schema"], ["tiny"]],
+                  "stats": {"state": "FINISHED", "queued": false, "scheduled": true, "nodes": 1, "totalSplits": 1, "queuedSplits": 0, "runningSplits": 0, "completedSplits": 1, "cpuTimeMillis": 1, "wallTimeMillis": 1, "queuedTimeMillis": 0, "elapsedTimeMillis": 1, "processedRows": 2, "processedBytes": 20, "physicalInputBytes": 0, "peakMemoryBytes": 0, "spilledBytes": 0}
+                }
+                """;
+        String schemaNotFoundErr = """
+                {
+                  "id": "q_err",
+                  "infoUri": "http://localhost/ui/query.html?q_err",
+                  "error": {"message": "Schema does not exist: iceberg.iceberg", "errorCode": 45, "errorName": "SCHEMA_NOT_FOUND", "errorType": "USER_ERROR"},
+                  "stats": {"state": "FAILED", "queued": false, "scheduled": false, "nodes": 1, "totalSplits": 0, "queuedSplits": 0, "runningSplits": 0, "completedSplits": 0, "cpuTimeMillis": 0, "wallTimeMillis": 0, "queuedTimeMillis": 0, "elapsedTimeMillis": 1, "processedRows": 0, "processedBytes": 0, "physicalInputBytes": 0, "peakMemoryBytes": 0, "spilledBytes": 0}
+                }
+                """;
+        String useOkResponse = """
+                {
+                  "id": "q_use",
+                  "infoUri": "http://localhost/ui/query.html?q_use",
+                  "stats": {"state": "FINISHED", "queued": false, "scheduled": false, "nodes": 1, "totalSplits": 0, "queuedSplits": 0, "runningSplits": 0, "completedSplits": 0, "cpuTimeMillis": 0, "wallTimeMillis": 0, "queuedTimeMillis": 0, "elapsedTimeMillis": 1, "processedRows": 0, "processedBytes": 0, "physicalInputBytes": 0, "peakMemoryBytes": 0, "spilledBytes": 0}
+                }
+                """;
+
+        // Use a Dispatcher because SHOW SCHEMAS FROM catalogs runs in parallel
+        mockTrino.setDispatcher(new okhttp3.mockwebserver.Dispatcher()
+        {
+            @Override
+            public MockResponse dispatch(RecordedRequest request)
+            {
+                String body = readBody(request);
+                if ("SHOW CATALOGS".equals(body)) {
+                    return new MockResponse().setHeader("Content-Type", "application/json").setBody(showCatalogsResponse);
+                }
+                if ("SHOW SCHEMAS FROM \"iceberg\"".equals(body)) {
+                    return new MockResponse().setHeader("Content-Type", "application/json").setBody(icebergSchemasResponse);
+                }
+                if ("SHOW SCHEMAS FROM \"tpch\"".equals(body)) {
+                    return new MockResponse().setHeader("Content-Type", "application/json").setBody(tpchSchemasResponse);
+                }
+                if ("USE \"iceberg\".\"iceberg\"".equals(body)) {
+                    return new MockResponse().setHeader("Content-Type", "application/json").setBody(schemaNotFoundErr);
+                }
+                if ("USE \"iceberg\".\"sales\"".equals(body)) {
+                    return new MockResponse()
+                            .setHeader("Content-Type", "application/json")
+                            .setHeader("X-Trino-Set-Catalog", "iceberg")
+                            .setHeader("X-Trino-Set-Schema", "sales")
+                            .setBody(useOkResponse);
+                }
+                return new MockResponse().setResponseCode(400).setBody("Unexpected query: " + body);
+            }
+        });
+
+        // 1. Connect with Default Schema = "iceberg" (a catalog), then run USE `iceberg` (like MySQL Workbench)
+        try (Connection conn = openConnection("iceberg");
+                Statement stmt = conn.createStatement()) {
+            stmt.execute("USE `iceberg`");
+
+            // 2. SHOW DATABASES returns flattened catalog.schema entries (without information_schema)
+            java.util.List<String> dbs = new java.util.ArrayList<>();
+            try (ResultSet rs = stmt.executeQuery("SHOW DATABASES")) {
+                while (rs.next()) {
+                    dbs.add(rs.getString(1));
+                }
+            }
+            assertThat(dbs).containsExactly("iceberg.sales", "iceberg.finance", "tpch.tiny");
+
+            // 3. USE `iceberg.sales` splits quoted catalog.schema and sets Trino session catalog+schema
+            stmt.execute("USE `iceberg.sales`");
+            try (ResultSet rs = stmt.executeQuery("SELECT DATABASE()")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo("iceberg.sales");
+            }
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private static String readBody(RecordedRequest request)
     {

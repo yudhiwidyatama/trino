@@ -47,7 +47,7 @@ public class MysqlSystemVariableHandler
             "^SET\\s+(?:(?:SESSION|LOCAL|@@SESSION\\.|@@)\\s*)?time_zone\\s*=\\s*['\"]?([^'\";]+)['\"]?\\s*;?$",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern MYSQL_COMPAT_SET = Pattern.compile(
-            "^SET\\s+(?:NAMES\\b|CHARACTER\\s+SET\\b|(?:GLOBAL\\s+|SESSION\\s+|LOCAL\\s+|@@GLOBAL\\.|@@SESSION\\.|@@)?(?:character_set_results|character_set_client|character_set_connection|collation_connection|sql_mode|autocommit|net_write_timeout|net_read_timeout|wait_timeout|interactive_timeout|transaction_isolation|tx_isolation|transaction_read_only|tx_read_only|sql_select_limit|max_execution_time|profiling|FOREIGN_KEY_CHECKS|UNIQUE_CHECKS|SQL_AUTO_IS_NULL|SESSION\\s+TRANSACTION)\\b).*",
+            "^SET\\s+(?:NAMES\\b|CHARACTER\\s+SET\\b|(?:GLOBAL\\s+|SESSION\\s+|LOCAL\\s+|@@GLOBAL\\.|@@SESSION\\.|@@)?(?:character_set_results|character_set_client|character_set_connection|character_set_database|collation_connection|collation_database|sql_mode|sql_safe_updates|sql_select_limit|sql_notes|sql_warnings|sql_big_selects|sql_buffer_result|sql_quote_show_create|sql_auto_is_null|autocommit|net_write_timeout|net_read_timeout|wait_timeout|interactive_timeout|transaction_isolation|tx_isolation|transaction_read_only|tx_read_only|max_execution_time|max_join_size|max_allowed_packet|net_buffer_length|group_concat_max_len|lock_wait_timeout|innodb_lock_wait_timeout|profiling|foreign_key_checks|unique_checks|default_storage_engine|storage_engine|lc_time_names|div_precision_increment|explicit_defaults_for_timestamp|optimizer_switch|transaction)\\b).*",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern SHOW_VARIABLES = Pattern.compile(
             "^SHOW\\s+(?:(?:SESSION|GLOBAL)\\s+)?VARIABLES(?:\\s+LIKE\\s+'([^']*)'|\\s+WHERE\\s+.*)?\\s*;?$",
@@ -58,6 +58,8 @@ public class MysqlSystemVariableHandler
     private static final Pattern SHOW_COLLATION = Pattern.compile("^SHOW\\s+COLLATION\\b.*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern SHOW_CHARSET = Pattern.compile("^SHOW\\s+(?:CHARACTER\\s+SET|CHARSET)\\b.*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern SHOW_ENGINES = Pattern.compile("^SHOW\\s+(?:STORAGE\\s+)?ENGINES\\b.*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final Pattern SHOW_PLUGINS = Pattern.compile("^SHOW\\s+PLUGINS\\b.*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final Pattern SHOW_EVENTS = Pattern.compile("^SHOW\\s+EVENTS\\b.*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern SHOW_GRANTS = Pattern.compile("^SHOW\\s+GRANTS\\b.*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern SHOW_INDEX = Pattern.compile("^SHOW\\s+(?:EXTENDED\\s+)?(?:FULL\\s+)?(?:INDEX|INDEXES|KEYS)\\s+(?:FROM|IN)\\s+.+", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern SHOW_TRIGGERS = Pattern.compile("^SHOW\\s+TRIGGERS\\b.*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
@@ -163,6 +165,33 @@ public class MysqlSystemVariableHandler
             return Optional.of(InterceptedResult.resultSet(
                     List.of("Engine", "Support", "Comment", "Transactions", "XA", "Savepoints"),
                     List.of(List.of("InnoDB", "DEFAULT", "Supports transactions, row-level locking, and foreign keys", "YES", "YES", "YES"))));
+        }
+
+        if (SHOW_PLUGINS.matcher(sql).matches()) {
+            return Optional.of(InterceptedResult.resultSet(
+                    List.of("Name", "Status", "Type", "Library", "License"),
+                    List.of()));
+        }
+
+        if (SHOW_EVENTS.matcher(sql).matches()) {
+            return Optional.of(InterceptedResult.resultSet(
+                    List.of(
+                            "Db",
+                            "Name",
+                            "Definer",
+                            "Time zone",
+                            "Type",
+                            "Execute at",
+                            "Interval value",
+                            "Interval field",
+                            "Starts",
+                            "Ends",
+                            "Status",
+                            "Originator",
+                            "character_set_client",
+                            "collation_connection",
+                            "Database Collation"),
+                    List.of()));
         }
 
         if (SHOW_GRANTS.matcher(sql).matches()) {
@@ -291,6 +320,7 @@ public class MysqlSystemVariableHandler
                 "query_cache_size",
                 "query_cache_type",
                 "sql_mode",
+                "sql_safe_updates",
                 "system_time_zone",
                 "time_zone",
                 "transaction_isolation",
@@ -328,7 +358,7 @@ public class MysqlSystemVariableHandler
             case "system_time_zone" -> ZoneId.systemDefault().getId();
             case "time_zone" -> session.clientSession().getTimeZone().getId();
             case "transaction_isolation", "tx_isolation" -> "READ-COMMITTED";
-            case "transaction_read_only", "tx_read_only", "lower_case_table_names", "performance_schema", "query_cache_size" -> "0";
+            case "transaction_read_only", "tx_read_only", "lower_case_table_names", "performance_schema", "query_cache_size", "sql_safe_updates" -> "0";
             case "query_cache_type" -> "OFF";
             case "sql_mode", "init_connect" -> "";
             case "license" -> "Apache-2.0";

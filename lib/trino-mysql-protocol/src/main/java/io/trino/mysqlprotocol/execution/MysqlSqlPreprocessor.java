@@ -117,8 +117,10 @@ public final class MysqlSqlPreprocessor
             }
 
             // 3. Backquoted identifier: `...` -> "..."
+            //    If a backquoted qualifier contains a single dot (e.g. `catalog.schema`.`table`),
+            //    split it into "catalog"."schema" so Trino resolves catalog and schema separately.
             if (c == '`') {
-                out.append('"');
+                StringBuilder ident = new StringBuilder();
                 i++;
                 while (i < len) {
                     char bc = sql.charAt(i);
@@ -126,7 +128,7 @@ public final class MysqlSqlPreprocessor
                         i++;
                         if (i < len && sql.charAt(i) == '`') {
                             // Escaped backtick `` inside backquoted identifier
-                            out.append('`');
+                            ident.append('`');
                             i++;
                             continue;
                         }
@@ -135,14 +137,30 @@ public final class MysqlSqlPreprocessor
                     }
                     if (bc == '"') {
                         // Escape embedded double quote for ANSI quoted identifier
-                        out.append("\"\"");
+                        ident.append("\"\"");
                     }
                     else {
-                        out.append(bc);
+                        ident.append(bc);
                     }
                     i++;
                 }
-                out.append('"');
+
+                String identStr = ident.toString();
+                int dotIdx = identStr.indexOf('.');
+                boolean followedByDot = i < len && sql.charAt(i) == '.';
+                if (followedByDot
+                        && dotIdx > 0
+                        && dotIdx < identStr.length() - 1
+                        && identStr.indexOf('.', dotIdx + 1) < 0) {
+                    out.append('"')
+                            .append(identStr, 0, dotIdx)
+                            .append("\".\"")
+                            .append(identStr, dotIdx + 1, identStr.length())
+                            .append('"');
+                }
+                else {
+                    out.append('"').append(identStr).append('"');
+                }
                 continue;
             }
 

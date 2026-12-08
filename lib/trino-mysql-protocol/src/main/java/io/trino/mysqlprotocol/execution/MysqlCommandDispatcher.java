@@ -49,8 +49,8 @@ public class MysqlCommandDispatcher
     private static final Pattern KILL_PATTERN = Pattern.compile(
             "^KILL\\s+(?:(QUERY|CONNECTION)\\s+)?(\\d+)\\s*;?$",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern USE_SINGLE_IDENTIFIER_PATTERN = Pattern.compile(
-            "^USE\\s+([A-Za-z0-9_]+|\"(?:[^\"]|\"\")+\")\\s*$",
+    private static final Pattern USE_STATEMENT_PATTERN = Pattern.compile(
+            "^USE\\s+(.+?)\\s*$",
             Pattern.CASE_INSENSITIVE);
 
     private final TrinoStatementExecutor statementExecutor;
@@ -164,7 +164,7 @@ public class MysqlCommandDispatcher
             return;
         }
 
-        List<String> parts = MysqlMetadataQueryHandler.splitQualifiedIdentifier(trimmed);
+        List<String> parts = MysqlMetadataQueryHandler.splitDatabaseIdentifier(trimmed);
         if (parts.size() >= 2) {
             String useTarget = quoteIdentifier(parts.get(0)) + "." + quoteIdentifier(parts.get(1));
             statementExecutor.executeInitDb(ctx, session, "USE " + useTarget);
@@ -257,10 +257,11 @@ public class MysqlCommandDispatcher
             return;
         }
 
-        // If client runs `USE <single_identifier>` when no session catalog is set, resolve catalog+schema
-        Matcher useSingleMatcher = USE_SINGLE_IDENTIFIER_PATTERN.matcher(sql.trim());
-        if (useSingleMatcher.matches() && session.clientSession().getCatalog().isEmpty()) {
-            handleInitDb(ctx, session, useSingleMatcher.group(1));
+        // Route all USE statements through handleInitDb so both `USE catalog.schema`,
+        // `USE "catalog.schema"` (from backticks), `USE schema`, and `USE catalog` resolve cleanly
+        Matcher useMatcher = USE_STATEMENT_PATTERN.matcher(sql.trim());
+        if (useMatcher.matches()) {
+            handleInitDb(ctx, session, useMatcher.group(1));
             return;
         }
 

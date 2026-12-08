@@ -47,6 +47,13 @@ public class MysqlProtocolConfig
         SCHEMA
     }
 
+    public enum DatabaseMappingMode
+    {
+        AUTO,
+        CATALOG_SCHEMA,
+        SCHEMA_ONLY
+    }
+
     private boolean enabled;
     private String listenHost = "0.0.0.0";
     private int listenPort = 3306;
@@ -54,6 +61,7 @@ public class MysqlProtocolConfig
     private String defaultCatalog;
     private String defaultSchema;
     private SingleDbNameTarget singleDbNameTarget = SingleDbNameTarget.AUTO;
+    private DatabaseMappingMode databaseMappingMode = DatabaseMappingMode.AUTO;
     private String serverVersion = "8.0.32-trino";
     private AuthMode authMode = AuthMode.TRUSTED_USER;
     private boolean tlsEnabled;
@@ -162,6 +170,20 @@ public class MysqlProtocolConfig
     public MysqlProtocolConfig setSingleDbNameTarget(SingleDbNameTarget singleDbNameTarget)
     {
         this.singleDbNameTarget = singleDbNameTarget;
+        return this;
+    }
+
+    @NotNull
+    public DatabaseMappingMode getDatabaseMappingMode()
+    {
+        return databaseMappingMode;
+    }
+
+    @Config("mysql-protocol.database-mapping-mode")
+    @ConfigDescription("How SHOW DATABASES maps Trino hierarchy: AUTO (CATALOG_SCHEMA if no default-catalog, else SCHEMA_ONLY), CATALOG_SCHEMA, or SCHEMA_ONLY")
+    public MysqlProtocolConfig setDatabaseMappingMode(DatabaseMappingMode databaseMappingMode)
+    {
+        this.databaseMappingMode = databaseMappingMode;
         return this;
     }
 
