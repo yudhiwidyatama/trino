@@ -8,7 +8,7 @@ COPY . /workspace
 RUN set -xeuo pipefail && \
     # Reuse prebuilt Web UI static assets from base image to avoid Node/npm downloads in build pod
     mkdir -p core/trino-web-ui/target/classes && \
-    WEBUI_JAR=$(ls /usr/lib/trino/lib/trino-web-ui-*.jar | head -n 1) && \
+    WEBUI_JAR=$(ls /usr/lib/trino/lib/*trino-web-ui-*.jar | head -n 1) && \
     (cd core/trino-web-ui/target/classes && "${JAVA_HOME}/bin/jar" xf "${WEBUI_JAR}" && rm -rf META-INF) && \
     printf 'import java.nio.file.*; public class StripPlugins { public static void main(String[] a) throws Exception { Path p = Path.of("core/trino-web-ui/pom.xml"); String s = Files.readString(p); Files.writeString(p, s.substring(0, s.indexOf("<plugins>")) + s.substring(s.indexOf("</plugins>") + 10)); } }\n' > /tmp/StripPlugins.java && \
     "${JAVA_HOME}/bin/java" /tmp/StripPlugins.java && \
