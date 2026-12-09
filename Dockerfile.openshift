@@ -12,6 +12,9 @@ RUN set -xeuo pipefail && \
     (cd core/trino-web-ui/target/classes && "${JAVA_HOME}/bin/jar" xf "${WEBUI_JAR}" && rm -rf META-INF) && \
     printf 'import java.nio.file.*; public class StripPlugins { public static void main(String[] a) throws Exception { Path p = Path.of("core/trino-web-ui/pom.xml"); String s = Files.readString(p); Files.writeString(p, s.substring(0, s.indexOf("<plugins>")) + s.substring(s.indexOf("</plugins>") + 10)); } }\n' > /tmp/StripPlugins.java && \
     "${JAVA_HOME}/bin/java" /tmp/StripPlugins.java && \
+    printf 'import java.io.*; import java.util.zip.*; public class GzipShim { public static void main(String[] args) throws Exception { boolean d = false; for (String a : args) if (a.equals("-d") || a.equals("--decompress")) d = true; if (d) { try (InputStream in = new GZIPInputStream(System.in)) { in.transferTo(System.out); } } else { try (OutputStream out = new GZIPOutputStream(System.out)) { System.in.transferTo(out); } } System.out.flush(); } }\n' > /tmp/GzipShim.java && \
+    printf '#!/bin/sh\nexec "%s/bin/java" /tmp/GzipShim.java "$@"\n' "${JAVA_HOME}" > /usr/local/bin/gzip && \
+    chmod +x /usr/local/bin/gzip && \
     # Use the slimmed OpenShift provisio descriptor with only the needed connectors/plugins
     cp core/trino-server/src/main/provisio/trino-openshift.xml core/trino-server/src/main/provisio/trino.xml && \
     # Step 1: Compile and install required modules and plugins into local m2 repo
