@@ -46,6 +46,7 @@ import java.util.concurrent.ExecutorService;
 import static com.google.inject.multibindings.Multibinder.newSetBinder;
 import static com.google.inject.multibindings.OptionalBinder.newOptionalBinder;
 import static io.airlift.configuration.ConfigBinder.configBinder;
+import static io.trino.plugin.jdbc.JdbcModule.bindProcedure;
 import static io.trino.plugin.jdbc.JdbcModule.bindSessionPropertiesProvider;
 import static io.trino.plugin.jdbc.JdbcModule.bindTablePropertiesProvider;
 import static io.trino.plugin.oracle.OracleClient.ORACLE_MAX_LIST_EXPRESSIONS;
@@ -68,6 +69,7 @@ public class OracleClientModule
         newOptionalBinder(binder, Key.get(ExecutorService.class, ForJdbcClient.class))
                 .setBinding()
                 .toInstance(MoreExecutors.newDirectExecutorService());
+        bindProcedure(binder, GatherStatsProvider.class);
     }
 
     @Provides

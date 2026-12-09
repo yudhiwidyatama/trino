@@ -41,10 +41,12 @@ public class TestOracleConfig
                 .setNumberRoundingMode(null)
                 .setConnectionPoolEnabled(true)
                 .setConnectionPoolMinSize(1)
-                .setConnectionPoolMaxSize(30)
+                .setConnectionPoolMaxSize(50)
                 .setInactiveConnectionTimeout(new Duration(20, MINUTES))
                 .setConnectionPoolWaitDuration(new Duration(3, SECONDS))
-                .setFetchSize(null));
+                .setFetchSize(null)
+                .setExperimentalSplit(true)
+                .setSplitRule(""));
     }
 
     @Test
@@ -61,6 +63,8 @@ public class TestOracleConfig
                 .put("oracle.connection-pool.inactive-timeout", "30s")
                 .put("oracle.connection-pool.wait-duration", "10s")
                 .put("oracle.fetch-size", "2000")
+                .put("oracle.experimental.split", "false")
+                .put("oracle.split_rule", "ROWID:*(100)")
                 .buildOrThrow();
 
         OracleConfig expected = new OracleConfig()
@@ -73,7 +77,9 @@ public class TestOracleConfig
                 .setConnectionPoolMaxSize(20)
                 .setInactiveConnectionTimeout(new Duration(30, SECONDS))
                 .setConnectionPoolWaitDuration(new Duration(10, SECONDS))
-                .setFetchSize(2000);
+                .setFetchSize(2000)
+                .setSplitRule("ROWID:*(100)")
+                .setExperimentalSplit(false);
 
         assertFullMapping(properties, expected);
     }
