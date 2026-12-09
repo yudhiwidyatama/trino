@@ -1,0 +1,57 @@
+FROM image-registry.openshift-image-registry.svc:5000/epd-financeapps/trino:base-484 AS builder
+USER 0
+WORKDIR /workspace
+ENV MAVEN_OPTS="-Xmx4g"
+
+COPY . /workspace
+
+RUN set -xeuo pipefail && \
+    # Reuse prebuilt Web UI static assets from base image to avoid Node/npm downloads in build pod
+    mkdir -p core/trino-web-ui/target/classes && \
+    WEBUI_JAR=$(ls /usr/lib/trino/lib/trino-web-ui-*.jar | head -n 1) && \
+    (cd core/trino-web-ui/target/classes && "${JAVA_HOME}/bin/jar" xf "${WEBUI_JAR}" && rm -rf META-INF) && \
+    printf 'import java.nio.file.*; public class StripPlugins { public static void main(String[] a) throws Exception { Path p = Path.of("core/trino-web-ui/pom.xml"); String s = Files.readString(p); Files.writeString(p, s.substring(0, s.indexOf("<plugins>")) + s.substring(s.indexOf("</plugins>") + 10)); } }\n' > /tmp/StripPlugins.java && \
+    "${JAVA_HOME}/bin/java" /tmp/StripPlugins.java && \
+    # Use the slimmed OpenShift provisio descriptor with only the needed connectors/plugins
+    cp core/trino-server/src/main/provisio/trino-openshift.xml core/trino-server/src/main/provisio/trino.xml && \
+    # Step 1: Compile and install required modules and plugins into local m2 repo
+    ./mvnw -B -T 2C install \
+        -DskipTests \
+        -Dair.check.skip-all=true \
+        -Dmaven.gitcommitid.skip=true \
+        -Dskip.installnodenpm=true \
+        -Dskip.npm=true \
+        -pl client/trino-cli,core/trino-server-main,core/trino-server-core,service/trino-mysql-proxy,plugin/trino-exchange-filesystem,plugin/trino-blob-cache-alluxio,plugin/trino-blob-cache-memory,plugin/trino-functions-python,plugin/trino-geospatial,plugin/trino-password-authenticators,plugin/trino-resource-group-managers,plugin/trino-session-property-managers,plugin/trino-spooling-filesystem,plugin/trino-hive,lib/trino-hdfs,plugin/trino-iceberg,plugin/trino-jmx,plugin/trino-memory,plugin/trino-mysql,plugin/trino-oracle,plugin/trino-postgresql,plugin/trino-tpcds,plugin/trino-tpch \
+        -am && \
+    # Run unit tests for lib/trino-mysql-protocol
+    ./mvnw -B test \
+        -Dair.check.skip-all=true \
+        -Dmaven.gitcommitid.skip=true \
+        -pl lib/trino-mysql-protocol && \
+    # Step 2: Assemble trino-server-484-SNAPSHOT.tar via provisio after all plugins are in local m2
+    ./mvnw -B package \
+        -DskipTests \
+        -Dair.check.skip-all=true \
+        -Dmaven.gitcommitid.skip=true \
+        -Denforcer.skip=true \
+        -pl core/trino-server && \
+    # Step 3: Unpack server assembly and overlay core/docker/bin & libjvmkill.so
+    mkdir -p /staging && \
+    /usr/bin/tar -xf core/trino-server/target/trino-server-484-SNAPSHOT.tar -C /staging && \
+    cp -R core/docker/bin/* /staging/trino-server-484-SNAPSHOT/bin/ && \
+    cp /usr/lib/trino/bin/libjvmkill.so /staging/trino-server-484-SNAPSHOT/bin/ && \
+    cp client/trino-cli/target/trino-cli-484-SNAPSHOT-executable.jar /staging/trino && \
+    chmod +x /staging/trino /staging/trino-server-484-SNAPSHOT/bin/*
+
+FROM image-registry.openshift-image-registry.svc:5000/epd-financeapps/trino:base-484
+USER 0
+RUN rm -rf /usr/lib/trino/* /usr/bin/trino
+COPY --chown=trino:trino --from=builder /staging/trino /usr/bin/trino
+COPY --chown=trino:trino --from=builder /staging/trino-server-484-SNAPSHOT /usr/lib/trino
+COPY --chown=trino:trino core/docker/default/etc /etc/trino
+
+EXPOSE 8080 3306
+USER trino:trino
+CMD ["/usr/lib/trino/bin/launcher", "run", "--etc-dir", "/etc/trino"]
+HEALTHCHECK --interval=10s --timeout=5s --start-period=10s \
+  CMD /usr/lib/trino/bin/health-check
